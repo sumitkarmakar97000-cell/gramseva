@@ -26,6 +26,7 @@ jobs:
                       t = re.sub(r"\bMap\s*>", "Map<String, dynamic>", t)
                       t = re.sub(r"\bStream\s*>", "Stream<dynamic>", t)
                       t = t.replace("FilePicker.platform.", "FilePicker.")
+                      t = re.sub(r"withData\s*:\s*true\s*,?", "", t)
                       open(p, "w").write(t)
           '
           flutter pub upgrade --major-versions
