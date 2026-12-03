@@ -28,11 +28,12 @@ jobs:
                       open(p, "w").write(t)
           '
           cat << 'EOF' > lib/core/services/excel_service.dart
+          import 'dart:html' as html;
           import 'package:excel/excel.dart';
           import 'package:file_picker/file_picker.dart';
 
           class ExcelService {
-            Future pickAndParseExcel() async {
+            Future pickAndParseMasterExcel() async {
               final result = await FilePicker.pickFiles(
                 type: FileType.custom,
                 allowedExtensions: ['xlsx', 'xls'],
@@ -63,6 +64,40 @@ jobs:
                 break;
               }
               return records;
+            }
+
+            Future generateSelectedExcel(dynamic items, [String? userId]) async {
+              final excel = Excel.createExcel();
+              final sheet = excel['Sheet1'];
+              sheet.appendRow([TextCellValue('Job Card Number'), TextCellValue('Name')]);
+
+              if (items is Iterable) {
+                for (var item in items) {
+                  String cardNo = '';
+                  String name = '';
+                  if (item is Map) {
+                    cardNo = (item['jobCardNumber'] ?? '').toString();
+                    name = (item['name'] ?? '').toString();
+                  } else {
+                    try {
+                      cardNo = item.jobCardNumber.toString();
+                      name = item.name.toString();
+                    } catch (_) {}
+                  }
+                  sheet.appendRow([TextCellValue(cardNo), TextCellValue(name)]);
+                }
+              }
+
+              final fileBytes = excel.save();
+              if (fileBytes != null) {
+                final blob = html.Blob([fileBytes]);
+                final url = html.Url.createObjectUrlFromBlob(blob);
+                final anchor = html.AnchorElement(href: url)
+                  ..setAttribute('download', 'selected_job_cards.xlsx')
+                  ..click();
+                html.Url.revokeObjectUrl(url);
+              }
+              return 'selected_job_cards.xlsx';
             }
           }
           EOF
