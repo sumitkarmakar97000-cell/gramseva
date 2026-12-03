@@ -28,7 +28,7 @@ jobs:
                       t = t.replace("FilePicker.platform.", "FilePicker.")
                       t = re.sub(r"withData\s*:\s*true\s*,?", "", t)
                       t = t.replace("result.files", "result")
-                      t = re.sub(r"final\s+bytes\s*=\s*result\.first\.bytes\s*\?\?[\s\S]*?readAsBytes\(\);", "final bytes = result.first.bytes!;", t)
+                      t = t.replace("result.first.bytes!", "await result.first.readAsBytes()")
                       open(p, "w").write(t)
           '
           flutter pub upgrade --major-versions
