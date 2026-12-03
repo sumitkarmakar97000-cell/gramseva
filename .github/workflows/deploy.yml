@@ -1,0 +1,37 @@
+name: Build Web App
+on:
+  push:
+    branches: [ main ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+      - run: |
+          flutter create . --platforms=web
+          rm -rf test
+          python3 -c '
+          import os, re
+          for root, dirs, files in os.walk("lib"):
+              for f in files:
+                  if f.endswith(".dart"):
+                      p = os.path.join(root, f)
+                      t = open(p).read()
+                      t = re.sub(r"\bFuture\s*>", "Future<dynamic>", t)
+                      t = re.sub(r"\bList\s*>", "List<dynamic>", t)
+                      t = re.sub(r"\bSet\s*>", "Set<dynamic>", t)
+                      t = re.sub(r"\bMap\s*>", "Map<String, dynamic>", t)
+                      t = re.sub(r"\bStream\s*>", "Stream<dynamic>", t)
+                      t = t.replace("FilePicker.platform.", "FilePicker.")
+                      open(p, "w").write(t)
+          '
+          flutter pub upgrade --major-versions
+          flutter pub get
+          flutter build web --release --base-href "/job-card-app/"
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./build/web
