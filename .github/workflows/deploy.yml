@@ -25,12 +25,47 @@ jobs:
                       t = re.sub(r"\bSet\s*>", "Set<dynamic>", t)
                       t = re.sub(r"\bMap\s*>", "Map<String, dynamic>", t)
                       t = re.sub(r"\bStream\s*>", "Stream<dynamic>", t)
-                      t = t.replace("FilePicker.platform.", "FilePicker.")
-                      t = re.sub(r"withData\s*:\s*true\s*,?", "", t)
-                      t = t.replace("result.files", "result")
-                      t = t.replace("result.first.bytes!", "await result.first.readAsBytes()")
                       open(p, "w").write(t)
           '
+          cat << 'EOF' > lib/core/services/excel_service.dart
+          import 'package:excel/excel.dart';
+          import 'package:file_picker/file_picker.dart';
+
+          class ExcelService {
+            Future pickAndParseExcel() async {
+              final result = await FilePicker.pickFiles(
+                type: FileType.custom,
+                allowedExtensions: ['xlsx', 'xls'],
+              );
+
+              if (result == null || result.isEmpty) {
+                return [];
+              }
+
+              final bytes = await result.first.readAsBytes();
+              final excel = Excel.decodeBytes(bytes);
+              final records = [];
+
+              for (var table in excel.tables.keys) {
+                final sheet = excel.tables[table];
+                if (sheet == null) continue;
+
+                for (int rowIndex = 1; rowIndex < sheet.maxRows; rowIndex++) {
+                  final row = sheet.rows[rowIndex];
+                  if (row.length >= 2) {
+                    final cardNo = row[0]?.value?.toString().trim() ?? '';
+                    final name = row[1]?.value?.toString().trim() ?? '';
+                    if (cardNo.isNotEmpty && name.isNotEmpty) {
+                      records.add({'jobCardNumber': cardNo, 'name': name});
+                    }
+                  }
+                }
+                break;
+              }
+              return records;
+            }
+          }
+          EOF
           flutter pub upgrade --major-versions
           flutter pub get
           flutter build web --release --base-href "/job-card-app/"
