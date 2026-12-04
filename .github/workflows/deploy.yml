@@ -286,9 +286,8 @@ jobs:
                   if f.endswith(".dart"):
                       p = os.path.join(root, f)
                       t = open(p).read()
-                      t = re.sub(r"normalizeDocId\(\s*([a-zA-Z0-9_.]+)\.jobCardNumber\s*\)", r"normalizeDocId(\1.jobCardNumber, \1.name)", t)
-                      t = re.sub(r"\$\{widget\.user\.uid\}_\$\{([a-zA-Z0-9_.]+)\.jobCardNumber\.trim\(\)\.replaceAll\('/', '_'\)\}", r"${widget.user.uid}_${\1.jobCardNumber.trim().replaceAll('/', '_')}_${\1.name.trim().replaceAll('/', '_').replaceAll(RegExp(r'\s+'), '_')}", t)
-                      t = re.sub(r"\$\{user\.uid\}_\$\{([a-zA-Z0-9_.]+)\.jobCardNumber\.trim\(\)\.replaceAll\('/', '_'\)\}", r"${user.uid}_${\1.jobCardNumber.trim().replaceAll('/', '_')}_${\1.name.trim().replaceAll('/', '_').replaceAll(RegExp(r'\s+'), '_')}", t)
+                      t = re.sub(r"normalizeDocId\(\s*([a-zA-Z0-9_.]+)\.jobCardNumber\s*\)", lambda m: f"normalizeDocId({m.group(1)}.jobCardNumber, {m.group(1)}.name)", t)
+                      t = re.sub(r"\$\{([a-zA-Z0-9_.]+)\.uid\}_\$\{([a-zA-Z0-9_.]+)\.jobCardNumber\.trim\(\)\.replaceAll\('/', '_'\)\}", lambda m: f"${{{m.group(1)}.uid}}_${{{m.group(2)}.jobCardNumber.trim().replaceAll('/', '_')}}_${{{m.group(2)}.name.trim().replaceAll('/', '_').replaceAll(' ', '_')}}", t)
                       t = t.replace("DOWNLOAD MY SELECTED EXCEL", "SUBMIT SELECTED CARDS")
                       open(p, "w").write(t)
 
