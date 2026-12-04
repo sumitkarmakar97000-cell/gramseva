@@ -152,6 +152,7 @@ jobs:
                   'userName': user.userName,
                   'jobCardNumber': card.jobCardNumber,
                   'name': card.name,
+                  'cardKey': '${card.jobCardNumber.trim()}||${card.name.trim()}',
                   'isSubmitted': false,
                   'selectedAt': FieldValue.serverTimestamp(),
                 });
@@ -174,6 +175,7 @@ jobs:
               }
               batch.update(_db.collection('users').doc(uid), {
                 'isSubmitted': true,
+                'selectedCount': snap.docs.length,
                 'lastSubmittedAt': FieldValue.serverTimestamp(),
               });
               await batch.commit();
@@ -233,6 +235,7 @@ jobs:
               final sheet = excel['Sheet1'];
               sheet.appendRow([
                 TextCellValue('User ID'),
+                TextCellValue('User Name'),
                 TextCellValue('Job Card Number'),
                 TextCellValue('Name'),
                 TextCellValue('Status'),
@@ -241,11 +244,13 @@ jobs:
               if (targetList is Iterable) {
                 for (var item in targetList) {
                   String uId = userId ?? '';
+                  String uName = '';
                   String cardNo = '';
                   String name = '';
                   String status = 'Submitted';
                   if (item is Map) {
                     uId = (item['userId'] ?? uId).toString();
+                    uName = (item['userName'] ?? '').toString();
                     cardNo = (item['jobCardNumber'] ?? '').toString();
                     name = (item['name'] ?? '').toString();
                     status = (item['isSubmitted'] == true) ? 'Submitted' : 'Selected';
@@ -257,6 +262,7 @@ jobs:
                   }
                   sheet.appendRow([
                     TextCellValue(uId),
+                    TextCellValue(uName),
                     TextCellValue(cardNo),
                     TextCellValue(name),
                     TextCellValue(status),
@@ -278,23 +284,256 @@ jobs:
             }
           }
           EOF
+          cat << 'EOF' > lib/screens/user/user_dashboard.dart
+          import 'package:flutter/material.dart';
+          import 'package:cloud_firestore/cloud_firestore.dart';
+          import '../../core/models/job_card_model.dart';
+          import '../../core/models/user_model.dart';
+          import '../../core/services/firestore_service.dart';
+          import '../../core/services/auth_service.dart';
+          import '../auth/login_screen.dart';
+
+          class UserDashboard extends StatefulWidget {
+            final UserModel user;
+            const UserDashboard({super.key, required this.user});
+
+            @override
+            State<UserDashboard> createState() => _UserDashboardState();
+          }
+
+          class _UserDashboardState extends State<UserDashboard> {
+            final FirestoreService _firestoreService = FirestoreService();
+            final TextEditingController _searchController = TextEditingController();
+            String _searchQuery = '';
+            String _filter = 'all';
+            bool _submitting = false;
+
+            String _uniqueKey(String cardNo, String name) => '${cardNo.trim()}||${name.trim()}';
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(
+                  backgroundColor: Colors.teal.shade800,
+                  foregroundColor: Colors.white,
+                  title: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(widget.user.userName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      Text('ID: ${widget.user.userId}', style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                  actions: [
+                    IconButton(
+                      icon: const Icon(Icons.logout),
+                      onPressed: () async {
+                        await AuthService().logout();
+                        if (context.mounted) {
+                          Navigator.pushAndRemoveUntil(
+                            context,
+                            MaterialPageRoute(builder: (_) => const LoginScreen()),
+                            (_) => false,
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                body: StreamBuilder<QuerySnapshot>(
+                  stream: FirebaseFirestore.instance.collection('job_cards').orderBy('jobCardNumber').snapshots(),
+                  builder: (context, cardsSnap) {
+                    if (!cardsSnap.hasData) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    final allCards = cardsSnap.data!.docs.map((doc) {
+                      final d = doc.data() as Map<String, dynamic>;
+                      return JobCardModel(
+                        id: doc.id,
+                        jobCardNumber: (d['jobCardNumber'] ?? '').toString(),
+                        name: (d['name'] ?? '').toString(),
+                      );
+                    }).toList();
+
+                    return StreamBuilder<QuerySnapshot>(
+                      stream: FirebaseFirestore.instance
+                          .collection('selections')
+                          .where('uid', isEqualTo: widget.user.uid)
+                          .snapshots(),
+                      builder: (context, selSnap) {
+                        final selectedKeys = <String>{};
+                        if (selSnap.hasData) {
+                          for (var doc in selSnap.data!.docs) {
+                            final d = doc.data() as Map<String, dynamic>;
+                            selectedKeys.add(_uniqueKey(
+                              (d['jobCardNumber'] ?? '').toString(),
+                              (d['name'] ?? '').toString(),
+                            ));
+                          }
+                        }
+
+                        final filtered = allCards.where((c) {
+                          final k = _uniqueKey(c.jobCardNumber, c.name);
+                          final isSel = selectedKeys.contains(k);
+                          if (_filter == 'selected' && !isSel) return false;
+                          if (_filter == 'pending' && isSel) return false;
+                          if (_searchQuery.isNotEmpty) {
+                            final q = _searchQuery.toLowerCase();
+                            return c.jobCardNumber.toLowerCase().contains(q) || c.name.toLowerCase().contains(q);
+                          }
+                          return true;
+                        }).toList();
+
+                        final totalCount = allCards.length;
+                        final selectedCount = selectedKeys.length;
+                        final pendingCount = totalCount - selectedCount;
+
+                        return Column(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Row(
+                                children: [
+                                  _statCard('Total Cards', totalCount, Colors.blue),
+                                  const SizedBox(width: 8),
+                                  _statCard('My Selected', selectedCount, Colors.green),
+                                  const SizedBox(width: 8),
+                                  _statCard('My Pending', pendingCount, Colors.orange),
+                                ],
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              child: TextField(
+                                controller: _searchController,
+                                decoration: const InputDecoration(
+                                  prefixIcon: Icon(Icons.search),
+                                  hintText: 'Job Card Number অথবা নাম (বাংলা/English) খুঁজুন...',
+                                  border: OutlineInputBorder(),
+                                ),
+                                onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              child: Row(
+                                children: [
+                                  ChoiceChip(
+                                    label: Text('সবগুলো ($totalCount)'),
+                                    selected: _filter == 'all',
+                                    onSelected: (_) => setState(() => _filter = 'all'),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  ChoiceChip(
+                                    label: Text('Selected ($selectedCount)'),
+                                    selected: _filter == 'selected',
+                                    onSelected: (_) => setState(() => _filter = 'selected'),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  ChoiceChip(
+                                    label: Text('Pending ($pendingCount)'),
+                                    selected: _filter == 'pending',
+                                    onSelected: (_) => setState(() => _filter = 'pending'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              child: ListView.builder(
+                                itemCount: filtered.length,
+                                itemBuilder: (context, index) {
+                                  final card = filtered[index];
+                                  final isSelected = selectedKeys.contains(_uniqueKey(card.jobCardNumber, card.name));
+                                  return Container(
+                                    decoration: BoxDecoration(
+                                      color: isSelected ? Colors.green.shade50 : null,
+                                      border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
+                                    ),
+                                    child: ListTile(
+                                      leading: Text('${index + 1}'),
+                                      title: Text(card.jobCardNumber, style: const TextStyle(fontWeight: FontWeight.bold)),
+                                      subtitle: Text(card.name),
+                                      trailing: Checkbox(
+                                        value: isSelected,
+                                        activeColor: Colors.green.shade700,
+                                        onChanged: (val) async {
+                                          await _firestoreService.toggleSelection(
+                                            user: widget.user,
+                                            card: card,
+                                            isSelected: val ?? false,
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.teal.shade800,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 16),
+                                ),
+                                icon: const Icon(Icons.check_circle),
+                                label: Text(
+                                  _submitting
+                                      ? 'SUBMITTING...'
+                                      : 'SUBMIT SELECTED CARDS ($selectedCount)',
+                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                ),
+                                onPressed: (selectedCount == 0 || _submitting)
+                                    ? null
+                                    : () async {
+                                        setState(() => _submitting = true);
+                                        try {
+                                          await _firestoreService.submitUserSelections(widget.user.uid);
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(
+                                                backgroundColor: Colors.green.shade800,
+                                                content: Text('$selectedCount টি Job Card সফলভাবে Admin-এর কাছে Submit হয়েছে!'),
+                                              ),
+                                            );
+                                          }
+                                        } finally {
+                                          if (mounted) setState(() => _submitting = false);
+                                        }
+                                      },
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    );
+                  },
+                ),
+              );
+            }
+
+            Widget _statCard(String label, int count, Color color) {
+              return Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: color.withOpacity(0.4)),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    children: [
+                      Text('$count', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
+                      Text(label, style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          EOF
           python3 << 'PYEOF2'
           import os, re
-
-          def fix_sel_id(m):
-              u = m.group(1)
-              c = m.group(2)
-              return "$" + "{" + u + ".uid}_$" + "{" + c + ".jobCardNumber.trim().replaceAll('/', '_')}_$" + "{" + c + ".name.trim().replaceAll('/', '_').replaceAll(' ', '_')}"
-
-          for root, dirs, files in os.walk("lib/screens/user"):
-              for f in files:
-                  if f.endswith(".dart"):
-                      p = os.path.join(root, f)
-                      t = open(p).read()
-                      t = re.sub(r"normalizeDocId\(\s*([a-zA-Z0-9_.]+)\.jobCardNumber\s*\)", lambda m: "normalizeDocId(" + m.group(1) + ".jobCardNumber, " + m.group(1) + ".name)", t)
-                      t = re.sub(r"\$\{([a-zA-Z0-9_.]+)\.uid\}_\$\{([a-zA-Z0-9_.]+)\.jobCardNumber\.trim\(\)\.replaceAll\('/', '_'\)\}", fix_sel_id, t)
-                      t = t.replace("DOWNLOAD MY SELECTED EXCEL", "SUBMIT SELECTED CARDS")
-                      open(p, "w").write(t)
 
           for root, dirs, files in os.walk("lib/screens/admin"):
               for f in files:
