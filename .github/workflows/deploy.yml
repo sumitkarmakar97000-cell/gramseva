@@ -150,7 +150,6 @@ jobs:
                   'userName': user.userName,
                   'jobCardNumber': card.jobCardNumber,
                   'name': card.name,
-                  'cardKey': '${card.jobCardNumber.trim()}||${card.name.trim()}',
                   'isSubmitted': false,
                   'selectedAt': FieldValue.serverTimestamp(),
                 });
@@ -159,20 +158,39 @@ jobs:
               }
             }
 
-            Future submitUserSelections(String uid) async {
-              final snap = await _db.collection('selections').where('uid', isEqualTo: uid).get();
+            Future saveAndSubmitUserSelections({
+              required UserModel user,
+              required List<JobCardModel> selectedCards,
+            }) async {
+              final existingSnap = await _db.collection('selections').where('uid', isEqualTo: user.uid).get();
               final batch = _db.batch();
-              for (var doc in snap.docs) {
-                batch.set(doc.reference, {
-                  'isSubmitted': true,
-                  'submittedAt': FieldValue.serverTimestamp(),
-                }, SetOptions(merge: true));
+
+              for (var doc in existingSnap.docs) {
+                batch.delete(doc.reference);
               }
-              batch.set(_db.collection('users').doc(uid), {
+
+              for (var card in selectedCards) {
+                final safeCardId = normalizeDocId(card.jobCardNumber, card.name);
+                final selectionDocId = '${user.uid}_$safeCardId';
+                final selectionRef = _db.collection('selections').doc(selectionDocId);
+                batch.set(selectionRef, {
+                  'uid': user.uid,
+                  'userId': user.userId,
+                  'userName': user.userName,
+                  'jobCardNumber': card.jobCardNumber,
+                  'name': card.name,
+                  'isSubmitted': true,
+                  'selectedAt': FieldValue.serverTimestamp(),
+                  'submittedAt': FieldValue.serverTimestamp(),
+                });
+              }
+
+              batch.set(_db.collection('users').doc(user.uid), {
                 'isSubmitted': true,
-                'selectedCount': snap.docs.length,
+                'selectedCount': selectedCards.length,
                 'lastSubmittedAt': FieldValue.serverTimestamp(),
               }, SetOptions(merge: true));
+
               await batch.commit();
             }
           }
@@ -299,29 +317,115 @@ jobs:
           class _UserDashboardState extends State<UserDashboard> {
             final FirestoreService _firestoreService = FirestoreService();
             final TextEditingController _searchController = TextEditingController();
-            final Set<String> _pendingToggleKeys = {};
-            final Map<String, bool> _localOverrides = {};
+
+            List<JobCardModel> _allCards = [];
+            final Set<String> _selectedKeys = {};
+            bool _loadingInitial = true;
+            bool _submitting = false;
             String _searchQuery = '';
             String _filter = 'all';
-            bool _submitting = false;
-
-            late final Stream<QuerySnapshot> _cardsStream;
-            late final Stream<QuerySnapshot> _selectionsStream;
-
-            @override
-            void initState() {
-              super.initState();
-              _cardsStream = FirebaseFirestore.instance.collection('job_cards').snapshots();
-              _selectionsStream = FirebaseFirestore.instance
-                  .collection('selections')
-                  .where('uid', isEqualTo: widget.currentUser.uid)
-                  .snapshots();
-            }
 
             String _uniqueKey(String cardNo, String name) => '${cardNo.trim()}||${name.trim()}';
 
             @override
+            void initState() {
+              super.initState();
+              _loadInitialData();
+            }
+
+            Future<void> _loadInitialData() async {
+              try {
+                final cardsSnap = await FirebaseFirestore.instance.collection('job_cards').get();
+                final selSnap = await FirebaseFirestore.instance
+                    .collection('selections')
+                    .where('uid', isEqualTo: widget.currentUser.uid)
+                    .get();
+
+                final loadedCards = cardsSnap.docs.map((doc) {
+                  final d = doc.data();
+                  return JobCardModel(
+                    id: doc.id,
+                    jobCardNumber: (d['jobCardNumber'] ?? '').toString(),
+                    name: (d['name'] ?? '').toString(),
+                  );
+                }).toList();
+
+                loadedCards.sort((a, b) {
+                  final c = a.jobCardNumber.compareTo(b.jobCardNumber);
+                  return c != 0 ? c : a.name.compareTo(b.name);
+                });
+
+                final loadedKeys = <String>{};
+                for (var doc in selSnap.docs) {
+                  final d = doc.data();
+                  loadedKeys.add(_uniqueKey(
+                    (d['jobCardNumber'] ?? '').toString(),
+                    (d['name'] ?? '').toString(),
+                  ));
+                }
+
+                if (mounted) {
+                  setState(() {
+                    _allCards = loadedCards;
+                    _selectedKeys
+                      ..clear()
+                      ..addAll(loadedKeys);
+                    _loadingInitial = false;
+                  });
+                }
+              } catch (e) {
+                if (mounted) {
+                  setState(() => _loadingInitial = false);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(backgroundColor: Colors.red, content: Text('Data load error: $e')),
+                  );
+                }
+              }
+            }
+
+            void _toggleItem(JobCardModel card) {
+              final k = _uniqueKey(card.jobCardNumber, card.name);
+              setState(() {
+                if (_selectedKeys.contains(k)) {
+                  _selectedKeys.remove(k);
+                } else {
+                  _selectedKeys.add(k);
+                }
+              });
+            }
+
+            @override
             Widget build(BuildContext context) {
+              if (_loadingInitial) {
+                return Scaffold(
+                  appBar: AppBar(
+                    backgroundColor: Colors.teal.shade800,
+                    foregroundColor: Colors.white,
+                    title: Text(widget.currentUser.userName),
+                  ),
+                  body: const Center(child: CircularProgressIndicator()),
+                );
+              }
+
+              final filtered = _allCards.where((c) {
+                final isSel = _selectedKeys.contains(_uniqueKey(c.jobCardNumber, c.name));
+                if (_filter == 'selected' && !isSel) return false;
+                if (_filter == 'pending' && isSel) return false;
+                if (_searchQuery.isNotEmpty) {
+                  final q = _searchQuery.toLowerCase();
+                  return c.jobCardNumber.toLowerCase().contains(q) || c.name.toLowerCase().contains(q);
+                }
+                return true;
+              }).toList();
+
+              final totalCount = _allCards.length;
+              final selectedCount = _selectedKeys.length;
+              final pendingCount = totalCount - selectedCount;
+
+              final selectedCardsList = _allCards
+                  .where((c) => _selectedKeys.contains(_uniqueKey(c.jobCardNumber, c.name)))
+                  .toList();
+
               return Scaffold(
                 appBar: AppBar(
                   backgroundColor: Colors.teal.shade800,
@@ -349,219 +453,133 @@ jobs:
                     ),
                   ],
                 ),
-                body: StreamBuilder<QuerySnapshot>(
-                  stream: _cardsStream,
-                  builder: (context, cardsSnap) {
-                    if (!cardsSnap.hasData) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    final allCards = cardsSnap.data!.docs.map((doc) {
-                      final d = doc.data() as Map<String, dynamic>;
-                      return JobCardModel(
-                        id: doc.id,
-                        jobCardNumber: (d['jobCardNumber'] ?? '').toString(),
-                        name: (d['name'] ?? '').toString(),
-                      );
-                    }).toList();
-                    allCards.sort((a, b) {
-                      final c = a.jobCardNumber.compareTo(b.jobCardNumber);
-                      return c != 0 ? c : a.name.compareTo(b.name);
-                    });
-
-                    return StreamBuilder<QuerySnapshot>(
-                      stream: _selectionsStream,
-                      builder: (context, selSnap) {
-                        final serverKeys = <String>{};
-                        if (selSnap.hasData) {
-                          for (var doc in selSnap.data!.docs) {
-                            final d = doc.data() as Map<String, dynamic>;
-                            serverKeys.add(_uniqueKey(
-                              (d['jobCardNumber'] ?? '').toString(),
-                              (d['name'] ?? '').toString(),
-                            ));
-                          }
-                        }
-
-                        final effectiveSelected = <String>{...serverKeys};
-                        _localOverrides.forEach((k, v) {
-                          if (v) {
-                            effectiveSelected.add(k);
-                          } else {
-                            effectiveSelected.remove(k);
-                          }
-                        });
-
-                        final filtered = allCards.where((c) {
-                          final k = _uniqueKey(c.jobCardNumber, c.name);
-                          final isSel = effectiveSelected.contains(k);
-                          if (_filter == 'selected' && !isSel) return false;
-                          if (_filter == 'pending' && isSel) return false;
-                          if (_searchQuery.isNotEmpty) {
-                            final q = _searchQuery.toLowerCase();
-                            return c.jobCardNumber.toLowerCase().contains(q) || c.name.toLowerCase().contains(q);
-                          }
-                          return true;
-                        }).toList();
-
-                        final totalCount = allCards.length;
-                        final selectedCount = effectiveSelected.length;
-                        final pendingCount = totalCount - selectedCount;
-
-                        return Column(
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Row(
-                                children: [
-                                  _statCard('Total Cards', totalCount, Colors.blue),
-                                  const SizedBox(width: 8),
-                                  _statCard('My Selected', selectedCount, Colors.green),
-                                  const SizedBox(width: 8),
-                                  _statCard('My Pending', pendingCount, Colors.orange),
-                                ],
-                              ),
+                body: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        children: [
+                          _statCard('Total Cards', totalCount, Colors.blue),
+                          const SizedBox(width: 8),
+                          _statCard('My Selected', selectedCount, Colors.green),
+                          const SizedBox(width: 8),
+                          _statCard('My Pending', pendingCount, Colors.orange),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: TextField(
+                        controller: _searchController,
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.search),
+                          hintText: 'Job Card Number অথবা নাম (বাংলা/English) খুঁজুন...',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      child: Row(
+                        children: [
+                          ChoiceChip(
+                            label: Text('সবগুলো ($totalCount)'),
+                            selected: _filter == 'all',
+                            onSelected: (_) => setState(() => _filter = 'all'),
+                          ),
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            label: Text('Selected ($selectedCount)'),
+                            selected: _filter == 'selected',
+                            onSelected: (_) => setState(() => _filter = 'selected'),
+                          ),
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            label: Text('Pending ($pendingCount)'),
+                            selected: _filter == 'pending',
+                            onSelected: (_) => setState(() => _filter = 'pending'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: filtered.length,
+                        itemBuilder: (context, index) {
+                          final card = filtered[index];
+                          final keyStr = _uniqueKey(card.jobCardNumber, card.name);
+                          final isSelected = _selectedKeys.contains(keyStr);
+                          return Container(
+                            key: ValueKey(keyStr),
+                            decoration: BoxDecoration(
+                              color: isSelected ? Colors.green.shade50 : null,
+                              border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
                             ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
-                              child: TextField(
-                                controller: _searchController,
-                                decoration: const InputDecoration(
-                                  prefixIcon: Icon(Icons.search),
-                                  hintText: 'Job Card Number অথবা নাম (বাংলা/English) খুঁজুন...',
-                                  border: OutlineInputBorder(),
+                            child: ListTile(
+                              key: ValueKey('tile_$keyStr'),
+                              onTap: () => _toggleItem(card),
+                              leading: Text('${index + 1}'),
+                              title: Text(card.jobCardNumber, style: const TextStyle(fontWeight: FontWeight.bold)),
+                              subtitle: Text(card.name),
+                              trailing: IgnorePointer(
+                                child: Checkbox(
+                                  value: isSelected,
+                                  activeColor: Colors.green.shade700,
+                                  onChanged: (_) {},
                                 ),
-                                onChanged: (v) => setState(() => _searchQuery = v.trim()),
                               ),
                             ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                              child: Row(
-                                children: [
-                                  ChoiceChip(
-                                    label: Text('সবগুলো ($totalCount)'),
-                                    selected: _filter == 'all',
-                                    onSelected: (_) => setState(() => _filter = 'all'),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  ChoiceChip(
-                                    label: Text('Selected ($selectedCount)'),
-                                    selected: _filter == 'selected',
-                                    onSelected: (_) => setState(() => _filter = 'selected'),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  ChoiceChip(
-                                    label: Text('Pending ($pendingCount)'),
-                                    selected: _filter == 'pending',
-                                    onSelected: (_) => setState(() => _filter = 'pending'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Expanded(
-                              child: ListView.builder(
-                                itemCount: filtered.length,
-                                itemBuilder: (context, index) {
-                                  final card = filtered[index];
-                                  final keyStr = _uniqueKey(card.jobCardNumber, card.name);
-                                  final isSelected = effectiveSelected.contains(keyStr);
-                                  return Container(
-                                    key: ValueKey(keyStr),
-                                    decoration: BoxDecoration(
-                                      color: isSelected ? Colors.green.shade50 : null,
-                                      border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
-                                    ),
-                                    child: ListTile(
-                                      leading: Text('${index + 1}'),
-                                      title: Text(card.jobCardNumber, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                      subtitle: Text(card.name),
-                                      trailing: Checkbox(
-                                        value: isSelected,
-                                        activeColor: Colors.green.shade700,
-                                        onChanged: _pendingToggleKeys.contains(keyStr)
-                                            ? null
-                                            : (val) async {
-                                                final nextVal = val ?? false;
-                                                setState(() {
-                                                  _pendingToggleKeys.add(keyStr);
-                                                  _localOverrides[keyStr] = nextVal;
-                                                });
-                                                try {
-                                                  await _firestoreService.toggleSelection(
-                                                    user: widget.currentUser,
-                                                    card: card,
-                                                    isSelected: nextVal,
-                                                  );
-                                                } catch (e) {
-                                                  if (mounted) {
-                                                    setState(() {
-                                                      _localOverrides.remove(keyStr);
-                                                    });
-                                                    ScaffoldMessenger.of(context).showSnackBar(
-                                                      SnackBar(backgroundColor: Colors.red, content: Text('Error: $e')),
-                                                    );
-                                                  }
-                                                } finally {
-                                                  if (mounted) {
-                                                    setState(() {
-                                                      _pendingToggleKeys.remove(keyStr);
-                                                      _localOverrides.remove(keyStr);
-                                                    });
-                                                  }
-                                                }
-                                              },
-                                      ),
-                                    ),
+                          );
+                        },
+                      ),
+                    ),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.teal.shade800,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                        ),
+                        icon: const Icon(Icons.check_circle),
+                        label: Text(
+                          _submitting
+                              ? 'SUBMITTING...'
+                              : 'SUBMIT SELECTED CARDS ($selectedCount)',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: (selectedCount == 0 || _submitting)
+                            ? null
+                            : () async {
+                                setState(() => _submitting = true);
+                                try {
+                                  await _firestoreService.saveAndSubmitUserSelections(
+                                    user: widget.currentUser,
+                                    selectedCards: selectedCardsList,
                                   );
-                                },
-                              ),
-                            ),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(12),
-                              child: ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.teal.shade800,
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(vertical: 16),
-                                ),
-                                icon: const Icon(Icons.check_circle),
-                                label: Text(
-                                  _submitting
-                                      ? 'SUBMITTING...'
-                                      : 'SUBMIT SELECTED CARDS ($selectedCount)',
-                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                                ),
-                                onPressed: (selectedCount == 0 || _submitting)
-                                    ? null
-                                    : () async {
-                                        setState(() => _submitting = true);
-                                        try {
-                                          await _firestoreService.submitUserSelections(widget.currentUser.uid);
-                                          if (context.mounted) {
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(
-                                                backgroundColor: Colors.green.shade800,
-                                                content: Text('$selectedCount টি Job Card সফলভাবে Admin-এর কাছে Submit হয়েছে!'),
-                                              ),
-                                            );
-                                          }
-                                        } catch (e) {
-                                          if (context.mounted) {
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(backgroundColor: Colors.red, content: Text('Submit ব্যর্থ: $e')),
-                                            );
-                                          }
-                                        } finally {
-                                          if (mounted) setState(() => _submitting = false);
-                                        }
-                                      },
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    );
-                  },
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        backgroundColor: Colors.green.shade800,
+                                        content: Text('$selectedCount টি Job Card সফলভাবে Submit হয়েছে!'),
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(backgroundColor: Colors.red, content: Text('Submit ব্যর্থ: $e')),
+                                    );
+                                  }
+                                } finally {
+                                  if (mounted) setState(() => _submitting = false);
+                                }
+                              },
+                      ),
+                    ),
+                  ],
                 ),
               );
             }
