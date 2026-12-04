@@ -297,9 +297,9 @@ jobs:
                   if f.endswith(".dart"):
                       p = os.path.join(root, f)
                       t = open(p).read()
-                      if "AdminDashboard" in t and "DOWNLOAD SUBMITTED EXCEL" not in t:
+                      if "AdminDashboard" in t and "DOWNLOAD USER SUBMITTED EXCEL" not in t:
                           t = t.replace("import 'package:flutter/material.dart';", "import 'package:flutter/material.dart';\nimport 'package:cloud_firestore/cloud_firestore.dart';\nimport '../../core/services/excel_service.dart';")
-                          btn_code = '''
+                          btn_code = """
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                             child: SizedBox(
@@ -320,8 +320,8 @@ jobs:
                               ),
                             ),
                           ),
-                          '''
-                          t = re.sub(r"(children\s*:\s*\[)", r"\1\n" + btn_code, t, count=1)
+                          """
+                          t = re.sub(r"(children\s*:\s*\[)", lambda m: m.group(1) + "\n" + btn_code, t, count=1)
                       open(p, "w").write(t)
           PYEOF2
           flutter pub upgrade --major-versions
