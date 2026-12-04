@@ -66,13 +66,22 @@ jobs:
               return records;
             }
 
-            Future generateSelectedExcel(dynamic items, [String? userId]) async {
+            Future generateSelectedExcel({
+              dynamic items,
+              dynamic selections,
+              dynamic data,
+              dynamic list,
+              dynamic cards,
+              String? userId,
+              String? fileName,
+            }) async {
+              final targetList = items ?? selections ?? data ?? list ?? cards ?? [];
               final excel = Excel.createExcel();
               final sheet = excel['Sheet1'];
               sheet.appendRow([TextCellValue('Job Card Number'), TextCellValue('Name')]);
 
-              if (items is Iterable) {
-                for (var item in items) {
+              if (targetList is Iterable) {
+                for (var item in targetList) {
                   String cardNo = '';
                   String name = '';
                   if (item is Map) {
@@ -88,22 +97,23 @@ jobs:
                 }
               }
 
+              final outName = fileName ?? 'selected_job_cards.xlsx';
               final fileBytes = excel.save();
               if (fileBytes != null) {
                 final blob = html.Blob([fileBytes]);
                 final url = html.Url.createObjectUrlFromBlob(blob);
                 final anchor = html.AnchorElement(href: url)
-                  ..setAttribute('download', 'selected_job_cards.xlsx')
+                  ..setAttribute('download', outName)
                   ..click();
                 html.Url.revokeObjectUrl(url);
               }
-              return 'selected_job_cards.xlsx';
+              return outName;
             }
           }
           EOF
           flutter pub upgrade --major-versions
           flutter pub get
-          flutter build web --release --base-href "/job-card-app/"
+          flutter build web --release --base-href "/job-card-app/" --no-wasm-dry-run
       - uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
