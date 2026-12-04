@@ -39,9 +39,9 @@ jobs:
               sender_id = pi.get("project_number", "")
               proj_id = pi.get("project_id", "")
               bucket = pi.get("storage_bucket", "")
-              opts = f'const FirebaseOptions(apiKey: "{ak}", appId: "{app_id}", messagingSenderId: "{sender_id}", projectId: "{proj_id}", storageBucket: "{bucket}")'
+              opts = 'const FirebaseOptions(apiKey: "' + ak + '", appId: "' + app_id + '", messagingSenderId: "' + sender_id + '", projectId: "' + proj_id + '", storageBucket: "' + bucket + '")'
               m = open("lib/main.dart").read()
-              m = re.sub(r"Firebase\.initializeApp\s*\([^)]*\)", f"Firebase.initializeApp(options: {opts})", m)
+              m = re.sub(r"Firebase\.initializeApp\s*\([^)]*\)", "Firebase.initializeApp(options: " + opts + ")", m)
               open("lib/main.dart", "w").write(m)
           PYEOF
           cat << 'EOF' > lib/core/services/firestore_service.dart
@@ -281,13 +281,18 @@ jobs:
           python3 << 'PYEOF2'
           import os, re
 
+          def fix_sel_id(m):
+              u = m.group(1)
+              c = m.group(2)
+              return "$" + "{" + u + ".uid}_$" + "{" + c + ".jobCardNumber.trim().replaceAll('/', '_')}_$" + "{" + c + ".name.trim().replaceAll('/', '_').replaceAll(' ', '_')}"
+
           for root, dirs, files in os.walk("lib/screens/user"):
               for f in files:
                   if f.endswith(".dart"):
                       p = os.path.join(root, f)
                       t = open(p).read()
-                      t = re.sub(r"normalizeDocId\(\s*([a-zA-Z0-9_.]+)\.jobCardNumber\s*\)", lambda m: f"normalizeDocId({m.group(1)}.jobCardNumber, {m.group(1)}.name)", t)
-                      t = re.sub(r"\$\{([a-zA-Z0-9_.]+)\.uid\}_\$\{([a-zA-Z0-9_.]+)\.jobCardNumber\.trim\(\)\.replaceAll\('/', '_'\)\}", lambda m: f"${{{m.group(1)}.uid}}_${{{m.group(2)}.jobCardNumber.trim().replaceAll('/', '_')}}_${{{m.group(2)}.name.trim().replaceAll('/', '_').replaceAll(' ', '_')}}", t)
+                      t = re.sub(r"normalizeDocId\(\s*([a-zA-Z0-9_.]+)\.jobCardNumber\s*\)", lambda m: "normalizeDocId(" + m.group(1) + ".jobCardNumber, " + m.group(1) + ".name)", t)
+                      t = re.sub(r"\$\{([a-zA-Z0-9_.]+)\.uid\}_\$\{([a-zA-Z0-9_.]+)\.jobCardNumber\.trim\(\)\.replaceAll\('/', '_'\)\}", fix_sel_id, t)
                       t = t.replace("DOWNLOAD MY SELECTED EXCEL", "SUBMIT SELECTED CARDS")
                       open(p, "w").write(t)
 
