@@ -14,7 +14,7 @@ jobs:
           flutter create . --platforms=web
           rm -rf test
           python3 -c '
-          import os, re
+          import os, re, json
           for root, dirs, files in os.walk("lib"):
               for f in files:
                   if f.endswith(".dart"):
@@ -26,6 +26,16 @@ jobs:
                       t = re.sub(r"\bMap\s*>", "Map<String, dynamic>", t)
                       t = re.sub(r"\bStream\s*>", "Stream<dynamic>", t)
                       open(p, "w").write(t)
+          if os.path.exists("google-services.json") and os.path.exists("lib/main.dart"):
+              gs = json.load(open("google-services.json"))
+              pi = gs.get("project_info", {})
+              cl = gs.get("client", [{}])[0]
+              ci = cl.get("client_info", {})
+              ak = cl.get("api_key", [{}])[0].get("current_key", "")
+              opts = f"const FirebaseOptions(apiKey: \"{ak}\", appId: \"{ci.get(\"mobilesdk_app_id\", \"\")}\", messagingSenderId: \"{pi.get(\"project_number\", \"\")}\", projectId: \"{pi.get(\"project_id\", \"\")}\", storageBucket: \"{pi.get(\"storage_bucket\", \"\")}\")"
+              m = open("lib/main.dart").read()
+              m = re.sub(r"Firebase\.initializeApp\s*\([^)]*\)", f"Firebase.initializeApp(options: {opts})", m)
+              open("lib/main.dart", "w").write(m)
           '
           cat << 'EOF' > lib/core/services/excel_service.dart
           import 'dart:html' as html;
