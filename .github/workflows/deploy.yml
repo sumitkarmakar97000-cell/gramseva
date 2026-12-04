@@ -26,6 +26,7 @@ jobs:
                       t = re.sub(r"\bSet\s*>", "Set<dynamic>", t)
                       t = re.sub(r"\bMap\s*>", "Map<String, dynamic>", t)
                       t = re.sub(r"\bStream\s*>", "Stream<dynamic>", t)
+                      t = t.replace("Duplicate Entry অটোমেটিক বাদ যাবে।", "একই Job Card-এ একাধিক সদস্যের নাম সেভ হবে (শুধু একই কার্ড + একই নাম হলে বাদ যাবে)।")
                       open(p, "w").write(t)
 
           if os.path.exists("google-services.json") and os.path.exists("lib/main.dart"):
@@ -43,6 +44,142 @@ jobs:
               m = re.sub(r"Firebase\.initializeApp\s*\([^)]*\)", f"Firebase.initializeApp(options: {opts})", m)
               open("lib/main.dart", "w").write(m)
           PYEOF
+          cat << 'EOF' > lib/core/services/firestore_service.dart
+          import 'package:cloud_firestore/cloud_firestore.dart';
+          import '../models/job_card_model.dart';
+          import '../models/user_model.dart';
+
+          class FirestoreService {
+            final FirebaseFirestore _db = FirebaseFirestore.instance;
+
+            String normalizeDocId(String jobCardNumber, [String name = '']) {
+              final cleanCard = jobCardNumber.trim().replaceAll('/', '_');
+              final cleanName = name.trim().replaceAll('/', '_').replaceAll(RegExp(r'\s+'), '_');
+              return cleanName.isEmpty ? cleanCard : '${cleanCard}_$cleanName';
+            }
+
+            Future uploadMasterJobCards(List records, [Function? onProgress]) async {
+              int addedCount = 0;
+              int skippedDuplicateCount = 0;
+              final existingSnapshot = await _db.collection('job_cards').get();
+              final existingIds = existingSnapshot.docs.map((doc) => doc.id).toSet();
+              final newRecordsToInsert = [];
+
+              for (var record in records) {
+                final cardNo = record['jobCardNumber'].toString();
+                final name = record['name'].toString();
+                final docId = normalizeDocId(cardNo, name);
+                if (existingIds.contains(docId)) {
+                  skippedDuplicateCount++;
+                } else {
+                  existingIds.add(docId);
+                  newRecordsToInsert.add(record);
+                }
+              }
+
+              const int batchSize = 450;
+              final int total = newRecordsToInsert.length;
+
+              for (int i = 0; i < total; i += batchSize) {
+                final batch = _db.batch();
+                final end = (i + batchSize < total) ? i + batchSize : total;
+                final chunk = newRecordsToInsert.sublist(i, end);
+
+                for (var item in chunk) {
+                  final cardNo = item['jobCardNumber'].toString();
+                  final name = item['name'].toString();
+                  final docId = normalizeDocId(cardNo, name);
+                  final docRef = _db.collection('job_cards').doc(docId);
+
+                  batch.set(docRef, {
+                    'jobCardNumber': cardNo,
+                    'name': name,
+                    'searchKey': '${cardNo.toLowerCase()} ${name.toLowerCase()}',
+                    'createdAt': FieldValue.serverTimestamp(),
+                    'updatedAt': FieldValue.serverTimestamp(),
+                  });
+                  addedCount++;
+                }
+                await batch.commit();
+                if (onProgress != null && total > 0) {
+                  onProgress(end / total);
+                }
+              }
+              return {'added': addedCount, 'duplicates': skippedDuplicateCount};
+            }
+
+            Future saveSingleJobCard(String jobCardNumber, String name, {bool isEdit = false}) async {
+              final docId = normalizeDocId(jobCardNumber, name);
+              final docRef = _db.collection('job_cards').doc(docId);
+              if (!isEdit) {
+                final exists = await docRef.get();
+                if (exists.exists) {
+                  throw Exception('এই Job Card ও নাম ইতিমধ্যে ডাটাবেসে আছে!');
+                }
+              }
+              await docRef.set({
+                'jobCardNumber': jobCardNumber.trim(),
+                'name': name.trim(),
+                'searchKey': '${jobCardNumber.trim().toLowerCase()} ${name.trim().toLowerCase()}',
+                if (!isEdit) 'createdAt': FieldValue.serverTimestamp(),
+                'updatedAt': FieldValue.serverTimestamp(),
+              }, SetOptions(merge: true));
+            }
+
+            Future deleteJobCard(String docId) async {
+              await _db.collection('job_cards').doc(docId).delete();
+            }
+
+            Future toggleUserStatus(String uid, bool currentStatus) async {
+              await _db.collection('users').doc(uid).update({'isActive': !currentStatus});
+            }
+
+            Future toggleSelection({
+              required UserModel user,
+              required JobCardModel card,
+              required bool isSelected,
+            }) async {
+              final safeCardId = normalizeDocId(card.jobCardNumber, card.name);
+              final selectionDocId = '${user.uid}_$safeCardId';
+              final selectionRef = _db.collection('selections').doc(selectionDocId);
+              final userRef = _db.collection('users').doc(user.uid);
+              final batch = _db.batch();
+
+              if (isSelected) {
+                batch.set(selectionRef, {
+                  'uid': user.uid,
+                  'userId': user.userId,
+                  'userName': user.userName,
+                  'jobCardNumber': card.jobCardNumber,
+                  'name': card.name,
+                  'isSubmitted': false,
+                  'selectedAt': FieldValue.serverTimestamp(),
+                });
+                batch.update(userRef, {'selectedCount': FieldValue.increment(1)});
+              } else {
+                batch.delete(selectionRef);
+                batch.update(userRef, {'selectedCount': FieldValue.increment(-1)});
+              }
+              await batch.commit();
+            }
+
+            Future submitUserSelections(String uid) async {
+              final snap = await _db.collection('selections').where('uid', isEqualTo: uid).get();
+              final batch = _db.batch();
+              for (var doc in snap.docs) {
+                batch.update(doc.reference, {
+                  'isSubmitted': true,
+                  'submittedAt': FieldValue.serverTimestamp(),
+                });
+              }
+              batch.update(_db.collection('users').doc(uid), {
+                'isSubmitted': true,
+                'lastSubmittedAt': FieldValue.serverTimestamp(),
+              });
+              await batch.commit();
+            }
+          }
+          EOF
           cat << 'EOF' > lib/core/services/excel_service.dart
           import 'dart:html' as html;
           import 'package:excel/excel.dart';
@@ -94,26 +231,40 @@ jobs:
               final targetList = items ?? selections ?? data ?? list ?? cards ?? [];
               final excel = Excel.createExcel();
               final sheet = excel['Sheet1'];
-              sheet.appendRow([TextCellValue('Job Card Number'), TextCellValue('Name')]);
+              sheet.appendRow([
+                TextCellValue('User ID'),
+                TextCellValue('Job Card Number'),
+                TextCellValue('Name'),
+                TextCellValue('Status'),
+              ]);
 
               if (targetList is Iterable) {
                 for (var item in targetList) {
+                  String uId = userId ?? '';
                   String cardNo = '';
                   String name = '';
+                  String status = 'Submitted';
                   if (item is Map) {
+                    uId = (item['userId'] ?? uId).toString();
                     cardNo = (item['jobCardNumber'] ?? '').toString();
                     name = (item['name'] ?? '').toString();
+                    status = (item['isSubmitted'] == true) ? 'Submitted' : 'Selected';
                   } else {
                     try {
                       cardNo = item.jobCardNumber.toString();
                       name = item.name.toString();
                     } catch (_) {}
                   }
-                  sheet.appendRow([TextCellValue(cardNo), TextCellValue(name)]);
+                  sheet.appendRow([
+                    TextCellValue(uId),
+                    TextCellValue(cardNo),
+                    TextCellValue(name),
+                    TextCellValue(status),
+                  ]);
                 }
               }
 
-              final outName = fileName ?? 'selected_job_cards.xlsx';
+              final outName = fileName ?? 'submitted_job_cards.xlsx';
               final fileBytes = excel.save();
               if (fileBytes != null) {
                 final blob = html.Blob([fileBytes]);
@@ -127,6 +278,52 @@ jobs:
             }
           }
           EOF
+          python3 << 'PYEOF2'
+          import os, re
+
+          for root, dirs, files in os.walk("lib/screens/user"):
+              for f in files:
+                  if f.endswith(".dart"):
+                      p = os.path.join(root, f)
+                      t = open(p).read()
+                      t = re.sub(r"normalizeDocId\(\s*([a-zA-Z0-9_.]+)\.jobCardNumber\s*\)", r"normalizeDocId(\1.jobCardNumber, \1.name)", t)
+                      t = re.sub(r"\$\{widget\.user\.uid\}_\$\{([a-zA-Z0-9_.]+)\.jobCardNumber\.trim\(\)\.replaceAll\('/', '_'\)\}", r"${widget.user.uid}_${\1.jobCardNumber.trim().replaceAll('/', '_')}_${\1.name.trim().replaceAll('/', '_').replaceAll(RegExp(r'\s+'), '_')}", t)
+                      t = re.sub(r"\$\{user\.uid\}_\$\{([a-zA-Z0-9_.]+)\.jobCardNumber\.trim\(\)\.replaceAll\('/', '_'\)\}", r"${user.uid}_${\1.jobCardNumber.trim().replaceAll('/', '_')}_${\1.name.trim().replaceAll('/', '_').replaceAll(RegExp(r'\s+'), '_')}", t)
+                      t = t.replace("DOWNLOAD MY SELECTED EXCEL", "SUBMIT SELECTED CARDS")
+                      open(p, "w").write(t)
+
+          for root, dirs, files in os.walk("lib/screens/admin"):
+              for f in files:
+                  if f.endswith(".dart"):
+                      p = os.path.join(root, f)
+                      t = open(p).read()
+                      if "AdminDashboard" in t and "DOWNLOAD SUBMITTED EXCEL" not in t:
+                          t = t.replace("import 'package:flutter/material.dart';", "import 'package:flutter/material.dart';\nimport 'package:cloud_firestore/cloud_firestore.dart';\nimport '../../core/services/excel_service.dart';")
+                          btn_code = '''
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            child: SizedBox(
+                              width: double.infinity,
+                              height: 48,
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(backgroundColor: Colors.teal.shade800, foregroundColor: Colors.white),
+                                icon: const Icon(Icons.download),
+                                label: const Text('DOWNLOAD USER SUBMITTED EXCEL'),
+                                onPressed: () async {
+                                  final snap = await FirebaseFirestore.instance.collection('selections').get();
+                                  final list = snap.docs.map((d) => d.data()).toList();
+                                  await ExcelService().generateSelectedExcel(items: list, fileName: 'all_users_submitted_cards.xlsx');
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${list.length} টি সিলেক্টেড কার্ডের Excel ডাউনলোড হয়েছে!')));
+                                  }
+                                },
+                              ),
+                            ),
+                          ),
+                          '''
+                          t = re.sub(r"(children\s*:\s*\[)", r"\1\n" + btn_code, t, count=1)
+                      open(p, "w").write(t)
+          PYEOF2
           flutter pub upgrade --major-versions
           flutter pub get
           flutter build web --release --base-href "/job-card-app/" --no-wasm-dry-run
