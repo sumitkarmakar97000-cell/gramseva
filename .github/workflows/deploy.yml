@@ -131,7 +131,7 @@ jobs:
             }
 
             Future toggleUserStatus(String uid, bool currentStatus) async {
-              await _db.collection('users').doc(uid).update({'isActive': !currentStatus});
+              await _db.collection('users').doc(uid).set({'isActive': !currentStatus}, SetOptions(merge: true));
             }
 
             Future toggleSelection({
@@ -142,11 +142,9 @@ jobs:
               final safeCardId = normalizeDocId(card.jobCardNumber, card.name);
               final selectionDocId = '${user.uid}_$safeCardId';
               final selectionRef = _db.collection('selections').doc(selectionDocId);
-              final userRef = _db.collection('users').doc(user.uid);
-              final batch = _db.batch();
 
               if (isSelected) {
-                batch.set(selectionRef, {
+                await selectionRef.set({
                   'uid': user.uid,
                   'userId': user.userId,
                   'userName': user.userName,
@@ -156,28 +154,25 @@ jobs:
                   'isSubmitted': false,
                   'selectedAt': FieldValue.serverTimestamp(),
                 });
-                batch.update(userRef, {'selectedCount': FieldValue.increment(1)});
               } else {
-                batch.delete(selectionRef);
-                batch.update(userRef, {'selectedCount': FieldValue.increment(-1)});
+                await selectionRef.delete();
               }
-              await batch.commit();
             }
 
             Future submitUserSelections(String uid) async {
               final snap = await _db.collection('selections').where('uid', isEqualTo: uid).get();
               final batch = _db.batch();
               for (var doc in snap.docs) {
-                batch.update(doc.reference, {
+                batch.set(doc.reference, {
                   'isSubmitted': true,
                   'submittedAt': FieldValue.serverTimestamp(),
-                });
+                }, SetOptions(merge: true));
               }
-              batch.update(_db.collection('users').doc(uid), {
+              batch.set(_db.collection('users').doc(uid), {
                 'isSubmitted': true,
                 'selectedCount': snap.docs.length,
                 'lastSubmittedAt': FieldValue.serverTimestamp(),
-              });
+              }, SetOptions(merge: true));
               await batch.commit();
             }
           }
@@ -294,8 +289,8 @@ jobs:
           import '../auth/login_screen.dart';
 
           class UserDashboard extends StatefulWidget {
-            final UserModel user;
-            const UserDashboard({super.key, required this.user});
+            final UserModel currentUser;
+            const UserDashboard({super.key, required this.currentUser});
 
             @override
             State<UserDashboard> createState() => _UserDashboardState();
@@ -304,9 +299,24 @@ jobs:
           class _UserDashboardState extends State<UserDashboard> {
             final FirestoreService _firestoreService = FirestoreService();
             final TextEditingController _searchController = TextEditingController();
+            final Set<String> _pendingToggleKeys = {};
+            final Map<String, bool> _localOverrides = {};
             String _searchQuery = '';
             String _filter = 'all';
             bool _submitting = false;
+
+            late final Stream<QuerySnapshot> _cardsStream;
+            late final Stream<QuerySnapshot> _selectionsStream;
+
+            @override
+            void initState() {
+              super.initState();
+              _cardsStream = FirebaseFirestore.instance.collection('job_cards').snapshots();
+              _selectionsStream = FirebaseFirestore.instance
+                  .collection('selections')
+                  .where('uid', isEqualTo: widget.currentUser.uid)
+                  .snapshots();
+            }
 
             String _uniqueKey(String cardNo, String name) => '${cardNo.trim()}||${name.trim()}';
 
@@ -319,8 +329,8 @@ jobs:
                   title: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(widget.user.userName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                      Text('ID: ${widget.user.userId}', style: const TextStyle(fontSize: 12)),
+                      Text(widget.currentUser.userName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      Text('ID: ${widget.currentUser.userId}', style: const TextStyle(fontSize: 12)),
                     ],
                   ),
                   actions: [
@@ -340,7 +350,7 @@ jobs:
                   ],
                 ),
                 body: StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance.collection('job_cards').orderBy('jobCardNumber').snapshots(),
+                  stream: _cardsStream,
                   builder: (context, cardsSnap) {
                     if (!cardsSnap.hasData) {
                       return const Center(child: CircularProgressIndicator());
@@ -353,27 +363,37 @@ jobs:
                         name: (d['name'] ?? '').toString(),
                       );
                     }).toList();
+                    allCards.sort((a, b) {
+                      final c = a.jobCardNumber.compareTo(b.jobCardNumber);
+                      return c != 0 ? c : a.name.compareTo(b.name);
+                    });
 
                     return StreamBuilder<QuerySnapshot>(
-                      stream: FirebaseFirestore.instance
-                          .collection('selections')
-                          .where('uid', isEqualTo: widget.user.uid)
-                          .snapshots(),
+                      stream: _selectionsStream,
                       builder: (context, selSnap) {
-                        final selectedKeys = <String>{};
+                        final serverKeys = <String>{};
                         if (selSnap.hasData) {
                           for (var doc in selSnap.data!.docs) {
                             final d = doc.data() as Map<String, dynamic>;
-                            selectedKeys.add(_uniqueKey(
+                            serverKeys.add(_uniqueKey(
                               (d['jobCardNumber'] ?? '').toString(),
                               (d['name'] ?? '').toString(),
                             ));
                           }
                         }
 
+                        final effectiveSelected = <String>{...serverKeys};
+                        _localOverrides.forEach((k, v) {
+                          if (v) {
+                            effectiveSelected.add(k);
+                          } else {
+                            effectiveSelected.remove(k);
+                          }
+                        });
+
                         final filtered = allCards.where((c) {
                           final k = _uniqueKey(c.jobCardNumber, c.name);
-                          final isSel = selectedKeys.contains(k);
+                          final isSel = effectiveSelected.contains(k);
                           if (_filter == 'selected' && !isSel) return false;
                           if (_filter == 'pending' && isSel) return false;
                           if (_searchQuery.isNotEmpty) {
@@ -384,7 +404,7 @@ jobs:
                         }).toList();
 
                         final totalCount = allCards.length;
-                        final selectedCount = selectedKeys.length;
+                        final selectedCount = effectiveSelected.length;
                         final pendingCount = totalCount - selectedCount;
 
                         return Column(
@@ -442,8 +462,10 @@ jobs:
                                 itemCount: filtered.length,
                                 itemBuilder: (context, index) {
                                   final card = filtered[index];
-                                  final isSelected = selectedKeys.contains(_uniqueKey(card.jobCardNumber, card.name));
+                                  final keyStr = _uniqueKey(card.jobCardNumber, card.name);
+                                  final isSelected = effectiveSelected.contains(keyStr);
                                   return Container(
+                                    key: ValueKey(keyStr),
                                     decoration: BoxDecoration(
                                       color: isSelected ? Colors.green.shade50 : null,
                                       border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
@@ -455,13 +477,38 @@ jobs:
                                       trailing: Checkbox(
                                         value: isSelected,
                                         activeColor: Colors.green.shade700,
-                                        onChanged: (val) async {
-                                          await _firestoreService.toggleSelection(
-                                            user: widget.user,
-                                            card: card,
-                                            isSelected: val ?? false,
-                                          );
-                                        },
+                                        onChanged: _pendingToggleKeys.contains(keyStr)
+                                            ? null
+                                            : (val) async {
+                                                final nextVal = val ?? false;
+                                                setState(() {
+                                                  _pendingToggleKeys.add(keyStr);
+                                                  _localOverrides[keyStr] = nextVal;
+                                                });
+                                                try {
+                                                  await _firestoreService.toggleSelection(
+                                                    user: widget.currentUser,
+                                                    card: card,
+                                                    isSelected: nextVal,
+                                                  );
+                                                } catch (e) {
+                                                  if (mounted) {
+                                                    setState(() {
+                                                      _localOverrides.remove(keyStr);
+                                                    });
+                                                    ScaffoldMessenger.of(context).showSnackBar(
+                                                      SnackBar(backgroundColor: Colors.red, content: Text('Error: $e')),
+                                                    );
+                                                  }
+                                                } finally {
+                                                  if (mounted) {
+                                                    setState(() {
+                                                      _pendingToggleKeys.remove(keyStr);
+                                                      _localOverrides.remove(keyStr);
+                                                    });
+                                                  }
+                                                }
+                                              },
                                       ),
                                     ),
                                   );
@@ -489,13 +536,19 @@ jobs:
                                     : () async {
                                         setState(() => _submitting = true);
                                         try {
-                                          await _firestoreService.submitUserSelections(widget.user.uid);
+                                          await _firestoreService.submitUserSelections(widget.currentUser.uid);
                                           if (context.mounted) {
                                             ScaffoldMessenger.of(context).showSnackBar(
                                               SnackBar(
                                                 backgroundColor: Colors.green.shade800,
                                                 content: Text('$selectedCount টি Job Card সফলভাবে Admin-এর কাছে Submit হয়েছে!'),
                                               ),
+                                            );
+                                          }
+                                        } catch (e) {
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(backgroundColor: Colors.red, content: Text('Submit ব্যর্থ: $e')),
                                             );
                                           }
                                         } finally {
