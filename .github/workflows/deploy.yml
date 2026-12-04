@@ -26,7 +26,7 @@ jobs:
                       t = re.sub(r"\bSet\s*>", "Set<dynamic>", t)
                       t = re.sub(r"\bMap\s*>", "Map<String, dynamic>", t)
                       t = re.sub(r"\bStream\s*>", "Stream<dynamic>", t)
-                      t = t.replace("Duplicate Entry অটোমেটিক বাদ যাবে।", "একই Job Card-এ একাধিক সদস্যের নাম সেভ হবে (শুধু একই কার্ড + একই নাম হলে বাদ যাবে)।")
+                      t = t.replace("Duplicate Entry অটোমেটিক বাদ যাবে।", "নতুন Excel আপলোড করলে আগের Master Excel ডেটা মুছে গিয়ে নতুন সম্পূর্ণ লিস্ট যুক্ত হবে।")
                       open(p, "w").write(t)
 
           if os.path.exists("google-services.json") and os.path.exists("lib/main.dart"):
@@ -58,37 +58,47 @@ jobs:
               return cleanName.isEmpty ? cleanCard : '${cleanCard}_$cleanName';
             }
 
+            Future clearAllJobCards() async {
+              const int batchSize = 450;
+              while (true) {
+                final snap = await _db.collection('job_cards').limit(batchSize).get();
+                if (snap.docs.isEmpty) break;
+                final batch = _db.batch();
+                for (var doc in snap.docs) {
+                  batch.delete(doc.reference);
+                }
+                await batch.commit();
+              }
+            }
+
             Future uploadMasterJobCards(List records, [Function? onProgress]) async {
+              await clearAllJobCards();
+
               int addedCount = 0;
-              int skippedDuplicateCount = 0;
-              final existingSnapshot = await _db.collection('job_cards').get();
-              final existingIds = existingSnapshot.docs.map((doc) => doc.id).toSet();
-              final newRecordsToInsert = [];
+              final uniqueRecords = <String, Map<String, String>>{};
 
               for (var record in records) {
-                final cardNo = record['jobCardNumber'].toString();
-                final name = record['name'].toString();
-                final docId = normalizeDocId(cardNo, name);
-                if (existingIds.contains(docId)) {
-                  skippedDuplicateCount++;
-                } else {
-                  existingIds.add(docId);
-                  newRecordsToInsert.add(record);
+                final cardNo = record['jobCardNumber'].toString().trim();
+                final name = record['name'].toString().trim();
+                if (cardNo.isNotEmpty && name.isNotEmpty) {
+                  final docId = normalizeDocId(cardNo, name);
+                  uniqueRecords[docId] = {'jobCardNumber': cardNo, 'name': name};
                 }
               }
 
+              final entries = uniqueRecords.entries.toList();
               const int batchSize = 450;
-              final int total = newRecordsToInsert.length;
+              final int total = entries.length;
 
               for (int i = 0; i < total; i += batchSize) {
                 final batch = _db.batch();
                 final end = (i + batchSize < total) ? i + batchSize : total;
-                final chunk = newRecordsToInsert.sublist(i, end);
+                final chunk = entries.sublist(i, end);
 
-                for (var item in chunk) {
-                  final cardNo = item['jobCardNumber'].toString();
-                  final name = item['name'].toString();
-                  final docId = normalizeDocId(cardNo, name);
+                for (var entry in chunk) {
+                  final docId = entry.key;
+                  final cardNo = entry.value['jobCardNumber']!;
+                  final name = entry.value['name']!;
                   final docRef = _db.collection('job_cards').doc(docId);
 
                   batch.set(docRef, {
@@ -105,7 +115,7 @@ jobs:
                   onProgress(end / total);
                 }
               }
-              return {'added': addedCount, 'duplicates': skippedDuplicateCount};
+              return {'added': addedCount, 'duplicates': 0};
             }
 
             Future saveSingleJobCard(String jobCardNumber, String name, {bool isEdit = false}) async {
