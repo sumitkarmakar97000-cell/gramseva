@@ -1245,7 +1245,7 @@ jobs:
           PYEOF2
           flutter pub upgrade --major-versions
           flutter pub get
-          flutter build web --release --base-href "/job-card-app/" --no-wasm-dry-run
+          flutter build web --release --base-href "/gramseva/" --no-wasm-dry-run
       - uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
