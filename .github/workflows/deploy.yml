@@ -618,7 +618,7 @@ jobs:
           }
           EOF
           python3 << 'PYEOF2'
-          import os, re
+          import os, re, json
 
           for root, dirs, files in os.walk("lib/screens/admin"):
               for f in files:
@@ -680,6 +680,22 @@ jobs:
                           """
                           t = re.sub(r"(children\s*:\s*\[)", lambda m: m.group(1) + "\n" + btn_code, t, count=1)
                       open(p, "w").write(t)
+
+          app_title = "Kazigram Gram Panchayat"
+          index_path = "web/index.html"
+          if os.path.exists(index_path):
+              html_txt = open(index_path).read()
+              html_txt = re.sub(r"<title>.*?</title>", f"<title>{app_title}</title>", html_txt, flags=re.S)
+              if "<meta name=\"apple-mobile-web-app-title\"" not in html_txt:
+                  html_txt = html_txt.replace("</head>", f'  <meta name="apple-mobile-web-app-title" content="{app_title}">\n</head>')
+              open(index_path, "w").write(html_txt)
+
+          manifest_path = "web/manifest.json"
+          if os.path.exists(manifest_path):
+              mf = json.load(open(manifest_path))
+              mf["name"] = app_title
+              mf["short_name"] = app_title
+              json.dump(mf, open(manifest_path, "w"), indent=2)
           PYEOF2
           flutter pub upgrade --major-versions
           flutter pub get
