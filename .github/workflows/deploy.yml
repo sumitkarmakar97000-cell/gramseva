@@ -335,7 +335,7 @@ jobs:
                   batch.set(docRef, {
                     'jobCardNumber': cardNo,
                     'name': name,
-                    'searchKey': '${cardNo.toLowerCase()}${name.toLowerCase()}',
+                    'searchKey': '${cardNo.toLowerCase()} ${name.toLowerCase()}',
                     'createdAt': FieldValue.serverTimestamp(),
                     'updatedAt': FieldValue.serverTimestamp(),
                   });
@@ -361,7 +361,7 @@ jobs:
               await docRef.set({
                 'jobCardNumber': jobCardNumber.trim(),
                 'name': name.trim(),
-                'searchKey': '${jobCardNumber.trim().toLowerCase()}${name.trim().toLowerCase()}',
+                'searchKey': '${jobCardNumber.trim().toLowerCase()} ${name.trim().toLowerCase()}',
                 if (!isEdit) 'createdAt': FieldValue.serverTimestamp(),
                 'updatedAt': FieldValue.serverTimestamp(),
               }, SetOptions(merge: true));
@@ -567,7 +567,7 @@ jobs:
             String _searchQuery = '';
             String _filter = 'all';
 
-            String _uniqueKey(String cardNo, String name) => '${cardNo.trim()}\vert{}\vert{}${name.trim()}';
+            String _uniqueKey(String cardNo, String name) => '${cardNo.trim()}||${name.trim()}';
 
             @override
             void initState() {
@@ -772,7 +772,7 @@ jobs:
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text('Apply for Work under VB-G RAM-G', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                      Text('${widget.currentUser.userName} (ID:${widget.currentUser.userId})', style: const TextStyle(fontSize: 12)),
+                      Text('${widget.currentUser.userName} (ID: ${widget.currentUser.userId})', style: const TextStyle(fontSize: 12)),
                     ],
                   ),
                   actions: [
@@ -877,4 +877,164 @@ jobs:
                       padding: const EdgeInsets.all(12),
                       child: ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFE65
+                          backgroundColor: const Color(0xFFE65100),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                        ),
+                        icon: const Icon(Icons.check_circle),
+                        label: Text(
+                          _submitting
+                              ? 'SUBMITTING...'
+                              : 'SUBMIT SELECTED CARDS ($selectedCount)',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: (selectedCount == 0 || _submitting)
+                            ? null
+                            : () async {
+                                setState(() => _submitting = true);
+                                try {
+                                  await _firestoreService.saveAndSubmitUserSelections(
+                                    user: widget.currentUser,
+                                    selectedCards: selectedCardsList,
+                                  );
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        backgroundColor: Colors.green.shade800,
+                                        content: Text('$selectedCount টি Job Card সফলভাবে Submit হয়েছে!'),
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(backgroundColor: Colors.red, content: Text('Submit ব্যর্থ: $e')),
+                                    );
+                                  }
+                                } finally {
+                                  if (mounted) setState(() => _submitting = false);
+                                }
+                              },
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            Widget _statCard(String label, int count, Color color) {
+              return Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: color.withOpacity(0.4)),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    children: [
+                      Text('$count', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
+                      Text(label, style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          EOF
+          python3 << 'PYEOF2'
+          import os, re, json
+
+          for path in ["lib/screens/auth/splash_screen.dart", "lib/main.dart"]:
+              if os.path.exists(path):
+                  sp = open(path).read()
+                  if "LoginScreen" in sp:
+                      if "home_screen.dart" not in sp:
+                          sp = "import 'package:job_card_selection_app/screens/home/home_screen.dart';\n" + sp
+                      sp = sp.replace("const LoginScreen()", "const HomeScreen()")
+                      sp = sp.replace("LoginScreen()", "HomeScreen()")
+                      open(path, "w").write(sp)
+
+          for root, dirs, files in os.walk("lib/screens/admin"):
+              for f in files:
+                  if f.endswith(".dart"):
+                      p = os.path.join(root, f)
+                      t = open(p).read()
+                      if "AdminDashboard" in t and "DELETE OLD MASTER DATA" not in t:
+                          t = t.replace("import 'package:flutter/material.dart';", "import 'package:flutter/material.dart';\nimport 'package:cloud_firestore/cloud_firestore.dart';\nimport '../../core/services/excel_service.dart';\nimport '../../core/services/firestore_service.dart';")
+                          btn_code = """
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade700, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14)),
+                                    icon: const Icon(Icons.delete_forever),
+                                    label: const Text('DELETE OLD MASTER DATA'),
+                                    onPressed: () async {
+                                      final ok = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: const Text('পুরনো Master Data ডিলিট করবেন?'),
+                                          content: const Text('আগের সব Master Job Card মুছে যাবে। এরপর নতুন Excel আপলোড করতে পারবেন।'),
+                                          actions: [
+                                            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('বাতিল')),
+                                            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('ডিলিট করুন')),
+                                          ],
+                                        ),
+                                      );
+                                      if (ok == true) {
+                                        await FirestoreService().clearAllJobCards();
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('পুরনো সব Master Data ডিলিট হয়েছে! এখন নতুন Excel আপলোড করুন।')));
+                                        }
+                                      }
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE65100), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14)),
+                                    icon: const Icon(Icons.download),
+                                    label: const Text('DOWNLOAD USER SUBMITTED EXCEL'),
+                                    onPressed: () async {
+                                      final snap = await FirebaseFirestore.instance.collection('selections').get();
+                                      final list = snap.docs.map((d) => d.data()).toList();
+                                      await ExcelService().generateSelectedExcel(items: list, fileName: 'all_users_submitted_cards.xlsx');
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${list.length} টি সিলেক্টেড কার্ডের Excel ডাউনলোড হয়েছে!')));
+                                      }
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          """
+                          t = re.sub(r"(children\s*:\s*\[)", lambda m: m.group(1) + "\n" + btn_code, t, count=1)
+                      open(p, "w").write(t)
+
+          app_title = "GramSeva"
+          index_path = "web/index.html"
+          if os.path.exists(index_path):
+              html_txt = open(index_path).read()
+              html_txt = re.sub(r"<title>.*?</title>", f"<title>{app_title}</title>", html_txt, flags=re.S)
+              if "<meta name=\"apple-mobile-web-app-title\"" not in html_txt:
+                  html_txt = html_txt.replace("</head>", f'  <meta name="apple-mobile-web-app-title" content="{app_title}">\n</head>')
+              open(index_path, "w").write(html_txt)
+
+          manifest_path = "web/manifest.json"
+          if os.path.exists(manifest_path):
+              mf = json.load(open(manifest_path))
+              mf["name"] = app_title
+              mf["short_name"] = app_title
+              json.dump(mf, open(manifest_path, "w"), indent=2)
+          PYEOF2
+          flutter pub upgrade --major-versions
+          flutter pub get
+          flutter build web --release --base-href "/job-card-app/" --no-wasm-dry-run
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./build/web
