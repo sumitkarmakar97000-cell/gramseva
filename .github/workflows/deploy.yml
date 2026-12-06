@@ -28,8 +28,10 @@ jobs:
                       t = re.sub(r"\bMap\s*>", "Map<String, dynamic>", t)
                       t = re.sub(r"\bStream\s*>", "Stream<dynamic>", t)
                       t = t.replace("Duplicate Entry অটোমেটিক বাদ যাবে।", "আগে পুরনো Master Data ডিলিট করে নতুন Excel আপলোড করতে পারবেন।")
-                      t = t.replace("Job Card Portal Login", "GramSeva")
-                      t = t.replace("Job Card Portal", "GramSeva")
+                      t = re.sub(r"Job Card Selection( App)?", "GramSeva", t, flags=re.I)
+                      t = re.sub(r"Job Card Portal( Login)?", "GramSeva", t, flags=re.I)
+                      t = re.sub(r"Job Card Management( System| Portal)?", "Digital Panchayat Services", t, flags=re.I)
+                      t = t.replace("job-card-app", "GramSeva")
                       open(p, "w").write(t)
 
           if os.path.exists("google-services.json") and os.path.exists("lib/main.dart"):
@@ -45,6 +47,7 @@ jobs:
               opts = 'const FirebaseOptions(apiKey: "' + ak + '", appId: "' + app_id + '", messagingSenderId: "' + sender_id + '", projectId: "' + proj_id + '", storageBucket: "' + bucket + '")'
               m = open("lib/main.dart").read()
               m = re.sub(r"Firebase\.initializeApp\s*\([^)]*\)", "Firebase.initializeApp(options: " + opts + ")", m)
+              m = re.sub(r"title\s*:\s*['\"][^'\"]*['\"]", "title: 'GramSeva'", m)
               open("lib/main.dart", "w").write(m)
           PYEOF
           cat << 'EOF' > lib/screens/home/home_screen.dart
@@ -1153,7 +1156,9 @@ jobs:
                       sp = sp.replace("const LoginScreen()", "const HomeScreen()")
                       sp = sp.replace("LoginScreen()", "HomeScreen()")
                   sp = re.sub(r"Colors\.teal(\.shade\d+)?", "const Color(0xFFE65100)", sp)
+                  sp = re.sub(r"Colors\.green(\.shade\d+)?", "const Color(0xFFE65100)", sp)
                   sp = re.sub(r"Color\(0xFF00[46789][0-9A-Fa-f]{3}\)", "Color(0xFFE65100)", sp)
+                  sp = sp.replace("const const Color", "const Color")
                   open(path, "w").write(sp)
 
           login_path = "lib/screens/auth/login_screen.dart"
